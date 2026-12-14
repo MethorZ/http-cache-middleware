@@ -52,15 +52,16 @@ Feature suggestions are welcome! Please:
 
 4. **Run quality checks** - all must pass:
    ```bash
-   composer quality  # PHPStan Level 9 + PHPCS
-   composer test     # PHPUnit tests
+   composer analyze   # PHPStan Level 9
+   composer cs-check  # PHPCS
+   composer test      # PHPUnit tests
    ```
 
 #### Coding Standards
 
 - **PSR-12** coding style
 - **PHPStan Level 9** type safety (0 errors required)
-- **PHP 8.2+** features encouraged
+- **PHP 8.4+** features encouraged
 - **Type hints** on all parameters and return types
 - **Readonly properties** where appropriate
 - **Strict types** declaration in every file
@@ -138,7 +139,7 @@ composer cs-fix
 composer analyze
 
 # Run all quality checks
-composer quality
+composer analyze && composer cs-check && composer test
 ```
 
 ### Project Structure

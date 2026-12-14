@@ -5,7 +5,7 @@
 [![CI](https://github.com/MethorZ/http-cache-middleware/actions/workflows/ci.yml/badge.svg)](https://github.com/MethorZ/http-cache-middleware/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/MethorZ/http-cache-middleware/graph/badge.svg)](https://codecov.io/gh/MethorZ/http-cache-middleware)
 [![PHPStan](https://img.shields.io/badge/PHPStan-level%209-brightgreen.svg)](https://phpstan.org/)
-[![PHP Version](https://img.shields.io/badge/php-~8.4.27%20%7C%7C%20~8.5.12-blue)](https://php.net)
+[![PHP Version](https://img.shields.io/badge/php-~8.4.28%20%7C%7C%20~8.5.13%20%7C%7C%20~8.6.0-blue)](https://php.net)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 Automatic HTTP caching for PSR-15 applications with ETag generation, 304 Not Modified responses, and Cache-Control header management. Zero configuration, production-ready.
@@ -18,7 +18,8 @@ Automatic HTTP caching for PSR-15 applications with ETag generation, 304 Not Mod
 - 🚀 **304 Not Modified** - Automatic conditional request handling
 - 📋 **Cache-Control Builder** - Fluent interface for RFC 7234 directives
 - ✅ **RFC Compliant** - RFC 7234 (caching) & RFC 7232 (conditional requests)
-- 🎯 **Conditional Requests** - `If-None-Match`, wildcard support
+- 🎯 **Conditional Requests** - `If-None-Match` (one or several ETags)
+- 🔒 **Private by Default** - Credentialed requests and cookie-setting responses get `private, no-store` ([limits](#cache-control-rules))
 - 💪 **Strong & Weak ETags** - Full support for both ETag types
 - 🔧 **Zero Configuration** - Sensible defaults, works out-of-the-box
 - 🎨 **Highly Customizable** - Control caching behavior per-route
@@ -45,10 +46,40 @@ use MethorZ\HttpCache\Middleware\CacheMiddleware;
 $app->pipe(new CacheMiddleware());
 ```
 
-That's it! All `GET` and `HEAD` requests will now have:
+That's it! `GET` and `HEAD` responses with a cacheable status (see below) will now have:
 - Automatic ETag generation
-- 304 Not Modified responses
-- Proper caching headers
+- 304 Not Modified responses (for 2xx responses only)
+- `Cache-Control: private` unless you configure a directive
+
+### **Cache-Control Rules**
+
+The middleware sets `Cache-Control` only when the request method is in `cacheableMethods`, the response status is in `cacheableStatuses` and the handler did not set one; a header set by the handler is always kept. In that case:
+
+| Situation | `Cache-Control` |
+|-----------|-----------------|
+| Request has a credential header (see below), or response has `Set-Cookie` | `private, no-store` (even if you configured `public`) |
+| A directive with `public()`, `private()` or `sMaxAge()` is configured | the configured directive |
+| Any other configured directive (e.g. only `maxAge(3600)`) | `private, ` + the configured directive |
+| No directive configured | `private` |
+
+The middleware therefore never marks a response as storable by shared caches (CDNs, proxies) unless you opt into `public()` (or `sMaxAge()`) and it detects no credentials or cookies.
+
+Credential headers recognised by default (`CacheMiddleware::CREDENTIAL_HEADERS`): `Authorization`, `Proxy-Authorization`, `Cookie`, `X-API-Key`, `X-Auth-Token`, `X-Access-Token`, `X-Session-Token`. Add your own with `additionalCredentialHeaders` (or `additional_credential_headers` in the factory config); they extend the defaults and never replace them:
+
+```php
+$middleware = new CacheMiddleware(
+    cacheControl: CacheControlDirective::create()->public()->maxAge(3600),
+    additionalCredentialHeaders: ['X-Tenant-Session'],
+);
+```
+
+Any other header you do not declare, a query-string token or a client certificate cannot be detected; do not configure `public()` for those routes, or set `Cache-Control` in the handler.
+
+The default `cacheableStatuses` is the heuristically cacheable set of RFC 9110 §15.1 (200, 203, 204, 206, 300, 301, 308, 404, 405, 410, 414, 501). Responses with any other status pass through without a `Cache-Control` header; if you narrow the list, the statuses you remove lose this protection too.
+
+`304 Not Modified` is only sent for 2xx responses to `GET` and `HEAD`, even if you add other methods to `cacheableMethods`.
+
+> **Pipeline order matters.** The middleware only sees headers present when the handler's response passes through it. A `Set-Cookie` added later by an outer middleware (for example a session middleware piped *before* `CacheMiddleware`), or a cookie sent by PHP's native `session_start()` / `setcookie()` (which bypass the PSR-7 response), is invisible to it. Pipe `CacheMiddleware` outside (before) any middleware that sets cookies, and do not use native session cookies on routes that may be publicly cached.
 
 ---
 
@@ -83,9 +114,11 @@ $middleware = new CacheMiddleware(
     useWeakEtag: false,            // Use weak ETags (W/)
     etagAlgorithm: 'md5',          // Hash algorithm (md5, sha256, etc.)
     cacheableMethods: ['GET', 'HEAD'], // Cacheable HTTP methods
-    cacheableStatuses: [200, 203], // Cacheable status codes
+    cacheableStatuses: [200, 203, 204, 206, 300, 301, 308, 404, 405, 410, 414, 501], // the default
 );
 ```
+
+`cacheableStatuses` **replaces** the default list, it does not extend it. A status you leave out gets no `Cache-Control` (so no `private, no-store` for credentialed or cookie-setting responses), no `ETag` and no 304 from the middleware.
 
 ### **Development Mode (Disable Caching)**
 
@@ -309,6 +342,24 @@ $middleware = new CacheMiddleware(
 
 ### **Mezzio / Laminas**
 
+The bundled `ConfigProvider` registers a factory that reads the `http_cache` config key. Its default is `Cache-Control: private, max-age=300`; set `public` to `true` only for content that is identical for every user:
+
+```php
+// config/autoload/http-cache.global.php
+return [
+    'http_cache' => [
+        'enabled' => true,
+        'public' => false,      // default; only boolean true sends "public, max-age=..."
+        'max_age' => 300,
+        'use_weak_etag' => false,
+        'etag_algorithm' => 'md5',
+        'additional_credential_headers' => [], // extra headers that carry credentials
+    ],
+];
+```
+
+Or register your own factory:
+
 ```php
 // config/autoload/middleware.global.php
 use MethorZ\HttpCache\Middleware\CacheMiddleware;
@@ -356,8 +407,7 @@ $app->get('/api/user/profile', [$privateCaching, ProfileHandler::class]);
 
 | Header | Description | Example |
 |--------|-------------|---------|
-| `If-None-Match` | Conditional request with ETag | `"abc123"` or `W/"abc123"` or `*` |
-| `If-Modified-Since` | Conditional request with date | `Wed, 21 Oct 2015 07:28:00 GMT` |
+| `If-None-Match` | Conditional request with ETag (`*` is not honoured) | `"abc123"` or `W/"abc123"` |
 
 ### **Response Headers (Server → Client)**
 
@@ -365,8 +415,6 @@ $app->get('/api/user/profile', [$privateCaching, ProfileHandler::class]);
 |--------|-------------|---------|
 | `ETag` | Entity tag for resource version | `"abc123"` or `W/"abc123"` |
 | `Cache-Control` | Caching directives | `public, max-age=3600` |
-| `Expires` | Absolute expiration time | `Wed, 21 Oct 2025 07:28:00 GMT` |
-| `Last-Modified` | Resource modification time | `Wed, 21 Oct 2024 07:28:00 GMT` |
 
 ---
 
@@ -384,7 +432,7 @@ composer cs-check
 composer cs-fix
 ```
 
-**Test Coverage**: 37 tests, 57 assertions, 100% passing
+**Test Coverage**: 59 tests, 79 assertions, 100% passing
 
 ---
 
@@ -404,9 +452,8 @@ Savings: ~95% bandwidth reduction
 
 ### **Server Load Reduction**
 
-- ✅ 304 responses skip expensive body serialization
+- ✅ 304 responses send no body, which saves bandwidth (the handler still runs)
 - ✅ ETag comparison is instant (simple hash check)
-- ✅ Reduces database queries when responses haven't changed
 - ✅ Lower CPU usage for repeated identical requests
 
 ---
@@ -422,6 +469,12 @@ CacheControlDirective::create()->public(); // Bad for /api/user/profile
 // ✅ Use private for user-specific data
 CacheControlDirective::create()->private(); // Good for /api/user/profile
 ```
+
+As a safety net, a request carrying a credential header, or a response carrying `Set-Cookie`, gets `Cache-Control: private, no-store` even if you configured `public()`, but only for the methods, statuses and detection limits described under [Cache-Control Rules](#cache-control-rules). If a handler sets `Cache-Control` itself, the middleware leaves it untouched, so only do that when the content is safe to share.
+
+### **Conditional Requests**
+
+Only 2xx responses to `GET` and `HEAD` are turned into `304 Not Modified`; errors such as 404 and other methods are returned unchanged. `If-None-Match: *` is not honoured, because for `GET` and `HEAD` it would answer every existing resource with 304.
 
 ### **Cache Invalidation**
 

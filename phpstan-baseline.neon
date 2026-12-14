@@ -415,24 +415,6 @@ parameters:
 			path: tests/Unit/Middleware/CacheMiddlewareTest.php
 
 		-
-			message: '#^Method MethorZ\\HttpCache\\Tests\\Unit\\Middleware\\CacheMiddlewareTest\:\:testHandlesWildcardInIfNoneMatch\(\) throws checked exception InvalidArgumentException but it''s missing from the PHPDoc @throws tag\.$#'
-			identifier: missingType.checkedException
-			count: 2
-			path: tests/Unit/Middleware/CacheMiddlewareTest.php
-
-		-
-			message: '#^Method MethorZ\\HttpCache\\Tests\\Unit\\Middleware\\CacheMiddlewareTest\:\:testHandlesWildcardInIfNoneMatch\(\) throws checked exception PHPUnit\\Framework\\ExpectationFailedException but it''s missing from the PHPDoc @throws tag\.$#'
-			identifier: missingType.checkedException
-			count: 1
-			path: tests/Unit/Middleware/CacheMiddlewareTest.php
-
-		-
-			message: '#^Method MethorZ\\HttpCache\\Tests\\Unit\\Middleware\\CacheMiddlewareTest\:\:testHandlesWildcardInIfNoneMatch\(\) throws checked exception RuntimeException but it''s missing from the PHPDoc @throws tag\.$#'
-			identifier: missingType.checkedException
-			count: 1
-			path: tests/Unit/Middleware/CacheMiddlewareTest.php
-
-		-
 			message: '#^Method MethorZ\\HttpCache\\Tests\\Unit\\Middleware\\CacheMiddlewareTest\:\:testOnlyCachesGetAndHeadMethods\(\) throws checked exception InvalidArgumentException but it''s missing from the PHPDoc @throws tag\.$#'
 			identifier: missingType.checkedException
 			count: 2

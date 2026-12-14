@@ -21,3 +21,7 @@ Thumbs.db
 coverage/
 .coverage/
 
+dev-local/
+
+# PHP_CodeSniffer
+.phpcs-cache

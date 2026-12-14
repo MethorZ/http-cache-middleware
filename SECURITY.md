@@ -4,7 +4,37 @@
 
 | Version | Supported          |
 | ------- | ------------------ |
-| 1.x     | :white_check_mark: |
+| 1.2.x   | :white_check_mark: |
+| <= 1.1.0 | :x:               |
+
+## Security Advisories
+
+### Shared caches could serve one user's response to another (fixed in 1.2.0)
+
+**Affected versions:** <= 1.1.0. **Fixed in:** 1.2.0 (2026-12-14).
+
+- The Mezzio factory sent `Cache-Control: public, max-age=300` for GET and HEAD responses with a cacheable status (unless the handler set its own `Cache-Control`), including responses to requests with `Authorization` or `Cookie` and responses with `Set-Cookie`. A CDN or proxy could store one user's data and serve it to others.
+- `If-None-Match` turned any GET or HEAD response with a cacheable status, even a 404, into `304 Not Modified`, and `If-None-Match: *` matched every resource.
+
+**Action:** upgrade to 1.2.0. Responses are then private by default, and requests with a credential header or responses with `Set-Cookie` get `private, no-store`, within the limits below. If you relied on public caching, opt in explicitly (see CHANGELOG).
+
+**Limits in 1.2.0.** The middleware adds `Cache-Control` only if all of these hold:
+
+- it is enabled and the request method is in `cacheableMethods` (default `GET`, `HEAD`);
+- the response status is in `cacheableStatuses` (default 200, 203, 204, 206, 300, 301, 308, 404, 405, 410, 414, 501). Any other status, such as 302 or 500, gets no header from the middleware, with or without credentials;
+- the handler set no `Cache-Control` of its own. A handler's header is kept as-is, even if it says `public`.
+
+Detection is limited too:
+
+- credentials: only the headers in `CacheMiddleware::CREDENTIAL_HEADERS` and those you add; not other headers, query-string tokens or client certificates;
+- cookies: only `Set-Cookie` on the PSR-7 response that passes through the middleware; not cookies sent by native `session_start()` / `setcookie()` or added later by outer middleware.
+
+**Until you can upgrade**, make the middleware send `private` and purge shared caches that may hold user-specific responses:
+
+- If you construct `CacheMiddleware` yourself, pass `cacheControl: CacheControlDirective::create()->private()`.
+- If you use the Mezzio factory, you have to replace it: up to 1.1.0 it hardcodes `public` and has no option to change that. Register your own factory for `CacheMiddleware::class` in your application config, loaded after the `ConfigProvider`, and pass the `private()` directive there. Alternatively, `'http_cache' => ['enabled' => false]` turns the middleware off (no `Cache-Control`, ETags or 304 responses from it).
+
+Sending `private` does not fix the `If-None-Match` problem.
 
 ## Reporting a Vulnerability
 

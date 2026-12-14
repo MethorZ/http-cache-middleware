@@ -9,10 +9,14 @@ use Nyholm\Psr7\ServerRequest;
 use Nyholm\Psr7\Stream;
 use MethorZ\HttpCache\Directive\CacheControlDirective;
 use MethorZ\HttpCache\Middleware\CacheMiddleware;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\ExpectationFailedException;
 use PHPUnit\Framework\TestCase;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\RequestHandlerInterface;
+use InvalidArgumentException;
+use RuntimeException;
 
 final class CacheMiddlewareTest extends TestCase
 {
@@ -147,7 +151,12 @@ final class CacheMiddlewareTest extends TestCase
         $this->assertSame(304, $result2->getStatusCode());
     }
 
-    public function testHandlesWildcardInIfNoneMatch(): void
+    /**
+     * @throws ExpectationFailedException
+     * @throws InvalidArgumentException
+     * @throws RuntimeException
+     */
+    public function testIgnoresWildcardIfNoneMatchForGet(): void
     {
         $middleware = new CacheMiddleware();
         $request = (new ServerRequest('GET', '/test'))
@@ -157,7 +166,211 @@ final class CacheMiddlewareTest extends TestCase
 
         $result = $middleware->process($request, $handler);
 
-        $this->assertSame(304, $result->getStatusCode());
+        $this->assertSame(200, $result->getStatusCode());
+    }
+
+    /**
+     * @throws ExpectationFailedException
+     * @throws InvalidArgumentException
+     * @throws RuntimeException
+     */
+    public function testDoesNotReturn304ForNonSuccessfulResponse(): void
+    {
+        $middleware = new CacheMiddleware();
+        $response = $this->createResponse('not found')
+            ->withStatus(404)
+            ->withHeader('ETag', '"missing"');
+        $request = (new ServerRequest('GET', '/missing'))
+            ->withHeader('If-None-Match', '"missing"');
+
+        $result = $middleware->process($request, $this->createHandler($response));
+
+        $this->assertSame(404, $result->getStatusCode());
+    }
+
+    /**
+     * @throws ExpectationFailedException
+     * @throws InvalidArgumentException
+     * @throws RuntimeException
+     */
+    public function testDefaultCacheControlIsPrivate(): void
+    {
+        $middleware = new CacheMiddleware();
+        $request = new ServerRequest('GET', '/test');
+
+        $result = $middleware->process($request, $this->createHandler($this->createResponse('test')));
+
+        $this->assertSame('private', $result->getHeaderLine('Cache-Control'));
+    }
+
+    /**
+     * @throws ExpectationFailedException
+     * @throws InvalidArgumentException
+     * @throws RuntimeException
+     */
+    #[DataProvider('credentialedRequestProvider')]
+    public function testCredentialedRequestIsNeverPubliclyCacheable(string $header, string $value): void
+    {
+        $middleware = new CacheMiddleware(
+            cacheControl: CacheControlDirective::create()->public()->maxAge(3600),
+        );
+        $request = (new ServerRequest('GET', '/test'))->withHeader($header, $value);
+
+        $result = $middleware->process($request, $this->createHandler($this->createResponse('user data')));
+
+        $this->assertSame('private, no-store', $result->getHeaderLine('Cache-Control'));
+    }
+
+    /**
+     * @return iterable<string, array{string, string}>
+     */
+    public static function credentialedRequestProvider(): iterable
+    {
+        yield 'Authorization' => ['Authorization', 'Bearer secret-token'];
+        yield 'Cookie' => ['Cookie', 'session=abc123'];
+        yield 'Proxy-Authorization' => ['Proxy-Authorization', 'Basic dXNlcjpwYXNz'];
+        yield 'X-API-Key' => ['X-API-Key', 'secret-key'];
+        yield 'X-Auth-Token' => ['X-Auth-Token', 'secret-token'];
+        yield 'X-Access-Token' => ['X-Access-Token', 'secret-token'];
+        yield 'X-Session-Token' => ['X-Session-Token', 'secret-token'];
+    }
+
+    /**
+     * @throws ExpectationFailedException
+     * @throws InvalidArgumentException
+     * @throws RuntimeException
+     */
+    public function testAdditionalCredentialHeaderIsNeverPubliclyCacheable(): void
+    {
+        $middleware = new CacheMiddleware(
+            cacheControl: CacheControlDirective::create()->public()->maxAge(3600),
+            additionalCredentialHeaders: ['X-Tenant-Session'],
+        );
+        $request = (new ServerRequest('GET', '/test'))->withHeader('x-tenant-session', 'abc123');
+
+        $result = $middleware->process($request, $this->createHandler($this->createResponse('user data')));
+
+        $this->assertSame('private, no-store', $result->getHeaderLine('Cache-Control'));
+    }
+
+    /**
+     * @throws ExpectationFailedException
+     * @throws InvalidArgumentException
+     * @throws RuntimeException
+     */
+    public function testAdditionalCredentialHeadersDoNotReplaceBuiltInOnes(): void
+    {
+        $middleware = new CacheMiddleware(
+            cacheControl: CacheControlDirective::create()->public()->maxAge(3600),
+            additionalCredentialHeaders: ['X-Tenant-Session'],
+        );
+        $request = (new ServerRequest('GET', '/test'))->withHeader('Authorization', 'Bearer secret-token');
+
+        $result = $middleware->process($request, $this->createHandler($this->createResponse('user data')));
+
+        $this->assertSame('private, no-store', $result->getHeaderLine('Cache-Control'));
+    }
+
+    /**
+     * 308 is heuristically cacheable (RFC 9110 §15.1), so it must be covered by default
+     *
+     * @throws ExpectationFailedException
+     * @throws InvalidArgumentException
+     * @throws RuntimeException
+     */
+    public function testPermanentRedirectOnCredentialedRequestIsNotStored(): void
+    {
+        $middleware = new CacheMiddleware(
+            cacheControl: CacheControlDirective::create()->public()->maxAge(3600),
+        );
+        $request = (new ServerRequest('GET', '/old'))->withHeader('Cookie', 'session=abc123');
+        $response = (new Response(308))->withHeader('Location', '/new');
+
+        $result = $middleware->process($request, $this->createHandler($response));
+
+        $this->assertSame('private, no-store', $result->getHeaderLine('Cache-Control'));
+    }
+
+    /**
+     * @throws ExpectationFailedException
+     * @throws InvalidArgumentException
+     * @throws RuntimeException
+     */
+    public function testConfiguredDirectiveWithoutVisibilityIsPrivate(): void
+    {
+        $middleware = new CacheMiddleware(cacheControl: CacheControlDirective::create()->maxAge(3600));
+        $request = new ServerRequest('GET', '/test');
+
+        $result = $middleware->process($request, $this->createHandler($this->createResponse('test')));
+
+        $this->assertSame('private, max-age=3600', $result->getHeaderLine('Cache-Control'));
+    }
+
+    /**
+     * @throws ExpectationFailedException
+     * @throws InvalidArgumentException
+     * @throws RuntimeException
+     */
+    public function testConfiguredSharedMaxAgeIsKeptVerbatim(): void
+    {
+        $middleware = new CacheMiddleware(
+            cacheControl: CacheControlDirective::create()->maxAge(60)->sMaxAge(3600),
+        );
+        $request = new ServerRequest('GET', '/test');
+
+        $result = $middleware->process($request, $this->createHandler($this->createResponse('test')));
+
+        $this->assertSame('max-age=60, s-maxage=3600', $result->getHeaderLine('Cache-Control'));
+    }
+
+    /**
+     * @throws ExpectationFailedException
+     * @throws InvalidArgumentException
+     * @throws RuntimeException
+     */
+    public function testDoesNotReturn304ForUnsafeMethod(): void
+    {
+        $middleware = new CacheMiddleware(cacheableMethods: ['GET', 'POST']);
+        $response = $this->createResponse('created')->withHeader('ETag', '"v1"');
+        $request = (new ServerRequest('POST', '/items'))->withHeader('If-None-Match', '"v1"');
+
+        $result = $middleware->process($request, $this->createHandler($response));
+
+        $this->assertSame(200, $result->getStatusCode());
+    }
+
+    /**
+     * @throws ExpectationFailedException
+     * @throws InvalidArgumentException
+     * @throws RuntimeException
+     */
+    public function testResponseSettingCookieIsNeverPubliclyCacheable(): void
+    {
+        $middleware = new CacheMiddleware(
+            cacheControl: CacheControlDirective::create()->public()->maxAge(3600),
+        );
+        $request = new ServerRequest('GET', '/login');
+        $response = $this->createResponse('welcome')->withHeader('Set-Cookie', 'session=abc123; HttpOnly');
+
+        $result = $middleware->process($request, $this->createHandler($response));
+
+        $this->assertSame('private, no-store', $result->getHeaderLine('Cache-Control'));
+    }
+
+    /**
+     * @throws ExpectationFailedException
+     * @throws InvalidArgumentException
+     * @throws RuntimeException
+     */
+    public function testRespectsHandlerCacheControlOnCredentialedRequest(): void
+    {
+        $middleware = new CacheMiddleware();
+        $request = (new ServerRequest('GET', '/test'))->withHeader('Authorization', 'Bearer secret-token');
+        $response = $this->createResponse('shared')->withHeader('Cache-Control', 'public, max-age=60');
+
+        $result = $middleware->process($request, $this->createHandler($response));
+
+        $this->assertSame('public, max-age=60', $result->getHeaderLine('Cache-Control'));
     }
 
     public function testDoesNotOverwriteExistingCacheControl(): void

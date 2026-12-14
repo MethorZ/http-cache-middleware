@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-14
+
+### Security
+- Responses are no longer publicly cacheable by default. The Mezzio factory sent `Cache-Control: public, max-age=300` for every GET and HEAD, so a CDN or proxy could serve one user's data to another. The factory now sends `private, max-age=300`; shared caching needs the new `'public' => true` option under `http_cache` (only boolean `true` counts; a string such as `'false'` stays private). Without a configured directive, `CacheMiddleware` now sends `private`, and a configured directive that sets neither `public()`, `private()` nor `sMaxAge()` (for example only `maxAge(3600)`) is prefixed with `private`.
+- Requests with a credential header (`Authorization`, `Proxy-Authorization`, `Cookie`, `X-API-Key`, `X-Auth-Token`, `X-Access-Token`, `X-Session-Token`), and responses with `Set-Cookie`, now get `Cache-Control: private, no-store`, even when `public` is configured, if the method is in `cacheableMethods` and the status is in `cacheableStatuses`. A `Cache-Control` header set by the handler is still left untouched. Cookies added by outer middleware or by native `session_start()`/`setcookie()` are not visible to the middleware; see the README on pipeline order.
+- `308 Permanent Redirect` added to the default `cacheableStatuses`, which now match the heuristically cacheable statuses of RFC 9110 §15.1; a 308 on a credentialed request previously got no `Cache-Control` at all.
+- `If-None-Match` now produces `304 Not Modified` only for 2xx responses to `GET` and `HEAD` (a 404, another error or a POST added to `cacheableMethods` is returned unchanged), and `If-None-Match: *` is no longer honoured.
+
+**Behaviour change for consumers:** if you relied on the default public caching, set `'public' => true` (factory) or pass `CacheControlDirective::create()->public()` for routes whose content is identical for every user. Clients sending `If-None-Match: *` now receive the full response instead of 304.
+
+### Added
+- `additionalCredentialHeaders` constructor argument and `http_cache.additional_credential_headers` factory option to declare further headers that carry credentials. They extend the built-in list and never replace it; the factory rejects anything but a list of non-empty strings.
+
+### Changed
+- PHP requirement raised to `~8.4.28 || ~8.5.13 || ~8.6.0` (8.4.28 and 8.5.13 are security releases). PHP 8.6 is now supported.
+- Updated development dependencies: phpunit/phpunit ^13.5, phpstan/phpstan ^2.4, slevomat/coding-standard ^8.32, squizlabs/php_codesniffer ^4.0.4, nyholm/psr7 ^1.8.2 (older releases emit PHP 8.4 deprecations).
+
 ## [1.1.0] - 2026-10-22
 
 ### Changed
@@ -31,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Comprehensive test suite (37 tests)
 - Complete documentation with examples
 
+[1.2.0]: https://github.com/methorz/http-cache-middleware/releases/tag/v1.2.0
 [1.1.0]: https://github.com/methorz/http-cache-middleware/releases/tag/v1.1.0
 [1.0.0]: https://github.com/methorz/http-cache-middleware/releases/tag/v1.0.0
 
