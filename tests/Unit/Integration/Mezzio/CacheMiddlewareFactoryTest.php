@@ -94,6 +94,33 @@ final class CacheMiddlewareFactoryTest extends TestCase
         ]));
     }
 
+    public function testConfiguredVaryHeadersAreSent(): void
+    {
+        $middleware = (new CacheMiddlewareFactory())($this->createContainer([
+            'http_cache' => ['vary_headers' => ['Accept', 'Accept-Language']],
+        ]));
+
+        $this->assertSame('Accept, Accept-Language', $this->varyFor($middleware));
+    }
+
+    public function testRejectsInvalidVaryHeaders(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+
+        (new CacheMiddlewareFactory())($this->createContainer([
+            'http_cache' => ['vary_headers' => 'Accept'],
+        ]));
+    }
+
+    public function testRejectsUnknownEtagAlgorithm(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+
+        (new CacheMiddlewareFactory())($this->createContainer([
+            'http_cache' => ['etag_algorithm' => 'not-an-algorithm'],
+        ]));
+    }
+
     /**
      * @param array<string, string> $requestHeaders
      *
@@ -112,6 +139,18 @@ final class CacheMiddlewareFactoryTest extends TestCase
         $request = new ServerRequest('GET', '/test', $requestHeaders);
 
         return $middleware->process($request, $handler)->getHeaderLine('Cache-Control');
+    }
+
+    private function varyFor(CacheMiddleware $middleware): string
+    {
+        $handler = new class implements RequestHandlerInterface {
+            public function handle(ServerRequestInterface $request): ResponseInterface
+            {
+                return new Response(200, [], 'body');
+            }
+        };
+
+        return $middleware->process(new ServerRequest('GET', '/test'), $handler)->getHeaderLine('Vary');
     }
 
     /**

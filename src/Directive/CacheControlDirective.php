@@ -4,13 +4,17 @@ declare(strict_types=1);
 
 namespace MethorZ\HttpCache\Directive;
 
+use InvalidArgumentException;
+
 use function implode;
+use function sprintf;
 
 /**
  * Builds Cache-Control header directives
  *
  * Provides a fluent interface for constructing RFC 7234 compliant
- * Cache-Control headers.
+ * Cache-Control headers. Instances are immutable: every method returns a
+ * new directive and leaves the original untouched.
  *
  * Usage:
  * ```php
@@ -22,12 +26,14 @@ use function implode;
  * $header = $directive->toString(); // "public, max-age=3600, must-revalidate"
  * ```
  */
-final class CacheControlDirective
+final readonly class CacheControlDirective
 {
     /**
-     * @var array<string, int|string|bool> Directive values
+     * @param array<string, int|string|bool> $directives Directive values
      */
-    private array $directives = [];
+    private function __construct(private array $directives = [])
+    {
+    }
 
     public static function create(): self
     {
@@ -39,10 +45,7 @@ final class CacheControlDirective
      */
     public function public(): self
     {
-        $this->directives['public'] = true;
-        unset($this->directives['private']);
-
-        return $this;
+        return new self([...$this->without('private'), 'public' => true]);
     }
 
     /**
@@ -50,10 +53,7 @@ final class CacheControlDirective
      */
     public function private(): self
     {
-        $this->directives['private'] = true;
-        unset($this->directives['public']);
-
-        return $this;
+        return new self([...$this->without('public'), 'private' => true]);
     }
 
     /**
@@ -61,9 +61,7 @@ final class CacheControlDirective
      */
     public function noCache(): self
     {
-        $this->directives['no-cache'] = true;
-
-        return $this;
+        return new self([...$this->directives, 'no-cache' => true]);
     }
 
     /**
@@ -71,29 +69,31 @@ final class CacheControlDirective
      */
     public function noStore(): self
     {
-        $this->directives['no-store'] = true;
-
-        return $this;
+        return new self([...$this->directives, 'no-store' => true]);
     }
 
     /**
      * Maximum age in seconds the response is considered fresh
+     *
+     * @throws InvalidArgumentException When the value is negative
      */
     public function maxAge(int $seconds): self
     {
-        $this->directives['max-age'] = $seconds;
+        $seconds = self::assertNotNegative('max-age', $seconds);
 
-        return $this;
+        return new self([...$this->directives, 'max-age' => $seconds]);
     }
 
     /**
      * Shared cache maximum age (overrides max-age for shared caches)
+     *
+     * @throws InvalidArgumentException When the value is negative
      */
     public function sMaxAge(int $seconds): self
     {
-        $this->directives['s-maxage'] = $seconds;
+        $seconds = self::assertNotNegative('s-maxage', $seconds);
 
-        return $this;
+        return new self([...$this->directives, 's-maxage' => $seconds]);
     }
 
     /**
@@ -101,9 +101,7 @@ final class CacheControlDirective
      */
     public function mustRevalidate(): self
     {
-        $this->directives['must-revalidate'] = true;
-
-        return $this;
+        return new self([...$this->directives, 'must-revalidate' => true]);
     }
 
     /**
@@ -111,9 +109,7 @@ final class CacheControlDirective
      */
     public function proxyRevalidate(): self
     {
-        $this->directives['proxy-revalidate'] = true;
-
-        return $this;
+        return new self([...$this->directives, 'proxy-revalidate' => true]);
     }
 
     /**
@@ -121,29 +117,31 @@ final class CacheControlDirective
      */
     public function noTransform(): self
     {
-        $this->directives['no-transform'] = true;
-
-        return $this;
+        return new self([...$this->directives, 'no-transform' => true]);
     }
 
     /**
      * Cache can serve stale response while revalidating
+     *
+     * @throws InvalidArgumentException When the value is negative
      */
     public function staleWhileRevalidate(int $seconds): self
     {
-        $this->directives['stale-while-revalidate'] = $seconds;
+        $seconds = self::assertNotNegative('stale-while-revalidate', $seconds);
 
-        return $this;
+        return new self([...$this->directives, 'stale-while-revalidate' => $seconds]);
     }
 
     /**
      * Cache can serve stale response if origin is unreachable
+     *
+     * @throws InvalidArgumentException When the value is negative
      */
     public function staleIfError(int $seconds): self
     {
-        $this->directives['stale-if-error'] = $seconds;
+        $seconds = self::assertNotNegative('stale-if-error', $seconds);
 
-        return $this;
+        return new self([...$this->directives, 'stale-if-error' => $seconds]);
     }
 
     /**
@@ -151,9 +149,7 @@ final class CacheControlDirective
      */
     public function immutable(): self
     {
-        $this->directives['immutable'] = true;
-
-        return $this;
+        return new self([...$this->directives, 'immutable' => true]);
     }
 
     /**
@@ -182,5 +178,30 @@ final class CacheControlDirective
     public function toArray(): array
     {
         return $this->directives;
+    }
+
+    /**
+     * @return array<string, int|string|bool>
+     */
+    private function without(string $name): array
+    {
+        $directives = $this->directives;
+        unset($directives[$name]);
+
+        return $directives;
+    }
+
+    /**
+     * @throws InvalidArgumentException
+     */
+    private static function assertNotNegative(string $directive, int $seconds): int
+    {
+        if ($seconds < 0) {
+            throw new InvalidArgumentException(
+                sprintf('Cache-Control directive "%s" must not be negative, %d given', $directive, $seconds),
+            );
+        }
+
+        return $seconds;
     }
 }

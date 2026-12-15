@@ -18,7 +18,8 @@ Automatic HTTP caching for PSR-15 applications with ETag generation, 304 Not Mod
 - 🚀 **304 Not Modified** - Automatic conditional request handling
 - 📋 **Cache-Control Builder** - Fluent interface for RFC 7234 directives
 - ✅ **RFC Compliant** - RFC 7234 (caching) & RFC 7232 (conditional requests)
-- 🎯 **Conditional Requests** - `If-None-Match` (one or several ETags)
+- 🎯 **Conditional Requests** - `If-None-Match` (one or several ETags, parsed as an entity-tag list)
+- 🔀 **Vary Support** - Optional `Vary` headers for responses that depend on request headers
 - 🔒 **Private by Default** - Credentialed requests and cookie-setting responses get `private, no-store` ([limits](#cache-control-rules))
 - 💪 **Strong & Weak ETags** - Full support for both ETag types
 - 🔧 **Zero Configuration** - Sensible defaults, works out-of-the-box
@@ -77,7 +78,27 @@ Any other header you do not declare, a query-string token or a client certificat
 
 The default `cacheableStatuses` is the heuristically cacheable set of RFC 9110 §15.1 (200, 203, 204, 206, 300, 301, 308, 404, 405, 410, 414, 501). Responses with any other status pass through without a `Cache-Control` header; if you narrow the list, the statuses you remove lose this protection too.
 
-`304 Not Modified` is only sent for 2xx responses to `GET` and `HEAD`, even if you add other methods to `cacheableMethods`.
+`304 Not Modified` is only sent for 2xx responses to `GET` and `HEAD`, even if you add other methods to `cacheableMethods`. A 304 has an empty body and no `Content-Type` or `Content-Length` (RFC 9110 §15.4.5); `ETag`, `Cache-Control` and `Vary` are kept. Method names in `cacheableMethods` are matched case-insensitively.
+
+### **Vary**
+
+A response that depends on a request header (for example `Accept` for content negotiation) must say so, otherwise a shared cache can serve the representation for one client to another. The middleware sets no `Vary` header unless you list the headers:
+
+```php
+$middleware = new CacheMiddleware(
+    cacheControl: CacheControlDirective::create()->public()->maxAge(3600),
+    varyHeaders: ['Accept', 'Accept-Language'],
+);
+```
+
+The listed names are merged into a `Vary` header the handler already set (names compare case-insensitively, existing entries stay first, `Vary: *` is left alone) and are sent on cacheable responses, including the 304. Without `varyHeaders` the behaviour is unchanged.
+
+### **ETag Limits**
+
+- A `HEAD` response with an empty body gets no generated `ETag`: the hash of an empty body would never match the `ETag` the same resource has for `GET`. A `HEAD` response that carries a body gets the same `ETag` as `GET`.
+- A response body that is not seekable (a pipe or socket stream) cannot be hashed without consuming it, so it gets no generated `ETag` and no 304; the middleware does not throw.
+- An `ETag` the handler already set is never replaced.
+- `If-None-Match` is parsed as a list of entity-tags (`"a", W/"b"`); a comma inside a quoted tag does not split it, and comparison is weak (`W/` prefixes are ignored).
 
 > **Pipeline order matters.** The middleware only sees headers present when the handler's response passes through it. A `Set-Cookie` added later by an outer middleware (for example a session middleware piped *before* `CacheMiddleware`), or a cookie sent by PHP's native `session_start()` / `setcookie()` (which bypass the PSR-7 response), is invisible to it. Pipe `CacheMiddleware` outside (before) any middleware that sets cookies, and do not use native session cookies on routes that may be publicly cached.
 
@@ -112,11 +133,15 @@ $middleware = new CacheMiddleware(
     enabled: true,                  // Enable/disable caching
     cacheControl: $directive,       // Cache-Control directive
     useWeakEtag: false,            // Use weak ETags (W/)
-    etagAlgorithm: 'md5',          // Hash algorithm (md5, sha256, etc.)
-    cacheableMethods: ['GET', 'HEAD'], // Cacheable HTTP methods
+    etagAlgorithm: 'md5',          // Hash algorithm for strong and weak ETags (any of hash_algos())
+    cacheableMethods: ['GET', 'HEAD'], // Cacheable HTTP methods (case-insensitive)
     cacheableStatuses: [200, 203, 204, 206, 300, 301, 308, 404, 405, 410, 414, 501], // the default
+    additionalCredentialHeaders: [], // see Cache-Control Rules
+    varyHeaders: [],                 // see Vary
 );
 ```
+
+An unknown `etagAlgorithm` or an invalid `varyHeaders` name throws an `InvalidArgumentException` when the middleware is constructed, not on the first request.
 
 `cacheableStatuses` **replaces** the default list, it does not extend it. A status you leave out gets no `Cache-Control` (so no `private, no-store` for credentialed or cookie-setting responses), no `ETag` and no 304 from the middleware.
 
@@ -145,7 +170,7 @@ $middleware = new CacheMiddleware(
 
 ## 🎯 Cache-Control Directive Builder
 
-Fluent interface for building Cache-Control headers:
+Fluent interface for building Cache-Control headers. Directives are immutable: every method returns a new instance, so use the returned value (`$directive = $directive->maxAge(60);`). Negative values for `maxAge()`, `sMaxAge()`, `staleWhileRevalidate()` and `staleIfError()` throw an `InvalidArgumentException`.
 
 ### **Common Patterns**
 
@@ -219,9 +244,15 @@ $etag = ETagGenerator::generate($response);
 $weakEtag = ETagGenerator::generateWeak($response);
 // Output: W/"5d41402abc4b2a76b9719d911017c592"
 
-// Custom algorithm
+// Custom algorithm (strong, or weak with weak: true)
 $sha256Etag = ETagGenerator::generateWithAlgorithm($response, 'sha256');
+$weakSha256 = ETagGenerator::generateWithAlgorithm($response, 'sha256', weak: true);
+
+// The body must be seekable; check first when it may be streamed
+ETagGenerator::canGenerate($response); // false for pipes and sockets
 ```
+
+`generate()` and `generateWeak()` always use MD5. `CacheMiddleware` uses its `etagAlgorithm` for strong and weak ETags alike. An unsupported algorithm throws an `InvalidArgumentException`; a body that is not seekable throws a `RuntimeException` (the middleware avoids this by calling `canGenerate()` first).
 
 ### **ETag Utilities**
 
@@ -352,8 +383,9 @@ return [
         'public' => false,      // default; only boolean true sends "public, max-age=..."
         'max_age' => 300,
         'use_weak_etag' => false,
-        'etag_algorithm' => 'md5',
+        'etag_algorithm' => 'md5',              // any of hash_algos(); unknown names are rejected
         'additional_credential_headers' => [], // extra headers that carry credentials
+        'vary_headers' => [],                  // e.g. ['Accept'] for content negotiation
     ],
 ];
 ```
@@ -407,7 +439,7 @@ $app->get('/api/user/profile', [$privateCaching, ProfileHandler::class]);
 
 | Header | Description | Example |
 |--------|-------------|---------|
-| `If-None-Match` | Conditional request with ETag (`*` is not honoured) | `"abc123"` or `W/"abc123"` |
+| `If-None-Match` | Conditional request with one or several ETags (`*` is not honoured) | `"abc123"` or `W/"abc123", "def"` |
 
 ### **Response Headers (Server → Client)**
 
@@ -415,6 +447,7 @@ $app->get('/api/user/profile', [$privateCaching, ProfileHandler::class]);
 |--------|-------------|---------|
 | `ETag` | Entity tag for resource version | `"abc123"` or `W/"abc123"` |
 | `Cache-Control` | Caching directives | `public, max-age=3600` |
+| `Vary` | Request headers the response depends on (only with `varyHeaders`) | `Accept, Accept-Language` |
 
 ---
 
@@ -432,7 +465,7 @@ composer cs-check
 composer cs-fix
 ```
 
-**Test Coverage**: 59 tests, 79 assertions, 100% passing
+**Test Coverage**: 89 tests, 124 assertions, 100% passing
 
 ---
 

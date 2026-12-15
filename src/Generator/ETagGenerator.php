@@ -4,13 +4,16 @@ declare(strict_types=1);
 
 namespace MethorZ\HttpCache\Generator;
 
+use InvalidArgumentException;
 use Psr\Http\Message\ResponseInterface;
+use RuntimeException;
 
-use function hash;
+use function hash_algos;
 use function hash_final;
 use function hash_init;
 use function hash_update;
-use function md5;
+use function in_array;
+use function sprintf;
 
 /**
  * Generates ETags for HTTP responses
@@ -37,7 +40,8 @@ final class ETagGenerator
      * Strong ETags indicate byte-for-byte equality.
      * Uses streaming to avoid memory issues with large responses.
      *
-     * @throws \RuntimeException
+     * @throws InvalidArgumentException
+     * @throws RuntimeException When the body is not seekable (see canGenerate())
      */
     public static function generate(ResponseInterface $response): string
     {
@@ -52,7 +56,8 @@ final class ETagGenerator
      * Weak ETags indicate semantic equality (W/ prefix).
      * Uses streaming to avoid memory issues with large responses.
      *
-     * @throws \RuntimeException
+     * @throws InvalidArgumentException
+     * @throws RuntimeException When the body is not seekable (see canGenerate())
      */
     public static function generateWeak(ResponseInterface $response): string
     {
@@ -64,9 +69,10 @@ final class ETagGenerator
     /**
      * Generate ETag using specified algorithm with streaming
      *
-     * @param string $algorithm Hash algorithm (md5, sha256, sha512, etc.)
+     * @param string $algorithm Hash algorithm (md5, sha256, sha512, etc.), see hash_algos()
      *
-     * @throws \RuntimeException
+     * @throws InvalidArgumentException When the algorithm is not supported
+     * @throws RuntimeException When the body is not seekable (see canGenerate())
      */
     public static function generateWithAlgorithm(
         ResponseInterface $response,
@@ -79,18 +85,49 @@ final class ETagGenerator
     }
 
     /**
+     * Whether an ETag can be computed from the response body
+     *
+     * The body is read and rewound, so it has to be seekable; a streamed body
+     * (pipe, socket) would be consumed and cannot be generated.
+     */
+    public static function canGenerate(ResponseInterface $response): bool
+    {
+        return $response->getBody()->isSeekable();
+    }
+
+    /**
+     * Assert that the hash algorithm is supported by this PHP build
+     *
+     * @throws InvalidArgumentException
+     */
+    public static function assertSupportedAlgorithm(string $algorithm): void
+    {
+        if (!in_array($algorithm, hash_algos(), true)) {
+            throw new InvalidArgumentException(sprintf('Unsupported ETag hash algorithm "%s"', $algorithm));
+        }
+    }
+
+    /**
      * Compute hash using streaming to avoid loading entire body into memory
      *
      * Reads response body in chunks (8KB) and computes hash incrementally.
      * Memory usage remains constant regardless of response size.
      *
-     * @throws \RuntimeException
+     * @throws InvalidArgumentException
+     * @throws RuntimeException
      */
     private static function computeStreamingHash(
         ResponseInterface $response,
         string $algorithm,
     ): string {
+        self::assertSupportedAlgorithm($algorithm);
+
         $body = $response->getBody();
+
+        if (!$body->isSeekable()) {
+            throw new RuntimeException('Cannot generate an ETag from a body that is not seekable');
+        }
+
         $body->rewind();
 
         $context = hash_init($algorithm);

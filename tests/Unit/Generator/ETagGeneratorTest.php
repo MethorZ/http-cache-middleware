@@ -8,13 +8,15 @@ use Nyholm\Psr7\Response;
 use Nyholm\Psr7\Stream;
 use MethorZ\HttpCache\Generator\ETagGenerator;
 use PHPUnit\Framework\TestCase;
+use InvalidArgumentException;
+use RuntimeException;
 
 final class ETagGeneratorTest extends TestCase
 {
     public function testGeneratesStrongEtag(): void
     {
         $response = new Response();
-        $body = new Stream(fopen('php://temp', 'r+'));
+        $body = Stream::create('');
         $body->write('test content');
         $response = $response->withBody($body);
 
@@ -28,7 +30,7 @@ final class ETagGeneratorTest extends TestCase
     public function testGeneratesWeakEtag(): void
     {
         $response = new Response();
-        $body = new Stream(fopen('php://temp', 'r+'));
+        $body = Stream::create('');
         $body->write('test content');
         $response = $response->withBody($body);
 
@@ -43,12 +45,12 @@ final class ETagGeneratorTest extends TestCase
         $content = 'identical content';
 
         $response1 = new Response();
-        $body1 = new Stream(fopen('php://temp', 'r+'));
+        $body1 = Stream::create('');
         $body1->write($content);
         $response1 = $response1->withBody($body1);
 
         $response2 = new Response();
-        $body2 = new Stream(fopen('php://temp', 'r+'));
+        $body2 = Stream::create('');
         $body2->write($content);
         $response2 = $response2->withBody($body2);
 
@@ -61,12 +63,12 @@ final class ETagGeneratorTest extends TestCase
     public function testGeneratesDifferentEtagForDifferentContent(): void
     {
         $response1 = new Response();
-        $body1 = new Stream(fopen('php://temp', 'r+'));
+        $body1 = Stream::create('');
         $body1->write('content 1');
         $response1 = $response1->withBody($body1);
 
         $response2 = new Response();
-        $body2 = new Stream(fopen('php://temp', 'r+'));
+        $body2 = Stream::create('');
         $body2->write('content 2');
         $response2 = $response2->withBody($body2);
 
@@ -79,7 +81,7 @@ final class ETagGeneratorTest extends TestCase
     public function testGeneratesWithDifferentAlgorithms(): void
     {
         $response = new Response();
-        $body = new Stream(fopen('php://temp', 'r+'));
+        $body = Stream::create('');
         $body->write('test');
         $response = $response->withBody($body);
 
@@ -114,5 +116,42 @@ final class ETagGeneratorTest extends TestCase
         $this->assertTrue(ETagGenerator::matches('"abc123"', '"abc123"', false));
         $this->assertFalse(ETagGenerator::matches('W/"abc123"', '"abc123"', false));
         $this->assertFalse(ETagGenerator::matches('"abc123"', 'W/"abc123"', false));
+    }
+
+    public function testRejectsUnknownAlgorithm(): void
+    {
+        $response = (new Response())->withBody(Stream::create('test'));
+
+        $this->expectException(InvalidArgumentException::class);
+
+        ETagGenerator::generateWithAlgorithm($response, 'not-an-algorithm');
+    }
+
+    public function testGeneratesWeakEtagWithAlgorithm(): void
+    {
+        $response = (new Response())->withBody(Stream::create('test'));
+
+        $etag = ETagGenerator::generateWithAlgorithm($response, 'sha256', weak: true);
+
+        $this->assertSame('W/"' . hash('sha256', 'test') . '"', $etag);
+    }
+
+    public function testRejectsNonSeekableBodyWithRuntimeException(): void
+    {
+        $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        $this->assertIsArray($pair);
+        $response = (new Response())->withBody(new Stream($pair[0]));
+
+        $this->assertFalse(ETagGenerator::canGenerate($response));
+        $this->expectException(RuntimeException::class);
+
+        ETagGenerator::generate($response);
+    }
+
+    public function testCanGenerateForSeekableBody(): void
+    {
+        $response = (new Response())->withBody(Stream::create('test'));
+
+        $this->assertTrue(ETagGenerator::canGenerate($response));
     }
 }

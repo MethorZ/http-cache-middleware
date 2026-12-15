@@ -7,7 +7,7 @@ composer.lock
 .phpunit.result.cache
 
 # IDE
-/.idea/
+.idea/
 /.vscode/
 *.swp
 *.swo
@@ -25,3 +25,4 @@ dev-local/
 
 # PHP_CodeSniffer
 .phpcs-cache
+.env

@@ -1,6 +1,3 @@
-includes:
-    - phpstan-baseline.neon
-
 parameters:
     level: 9
     paths:
@@ -12,15 +9,18 @@ parameters:
     reportMaybesInMethodSignatures: true
     reportStaticMethodSignatures: true
 
-    # Symfony Validator compatibility
-    universalObjectCratesClasses:
-        - Symfony\Component\Validator\ConstraintViolation
-
-    # Allow mixed in specific cases (HTTP request data)
     exceptions:
         check:
             missingCheckedExceptionInThrows: true
             tooWideThrowType: true
+
+    ignoreErrors:
+        # Every test method would need @throws for the PHPUnit exceptions that assertions raise and for the
+        # exceptions of the code under test, which a failing test reports anyway. Library code in src/ is
+        # not affected by this ignore.
+        -
+            identifier: missingType.checkedException
+            path: tests/*
 
     # Ignore vendor issues
     excludePaths:

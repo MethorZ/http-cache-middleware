@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-15
+
+Major release: `CacheControlDirective` is immutable, so code that ignored the return value of its methods must assign it. See [UPGRADE.md](UPGRADE.md).
+
+### Added
+- `varyHeaders` constructor argument and `http_cache.vary_headers` factory option merge the listed request headers into the `Vary` header of cacheable responses (case-insensitive, `Vary: *` left alone). Without it no `Vary` header is added, as before.
+- `ETagGenerator::canGenerate()` tells whether a response body can be hashed (seekable) and `ETagGenerator::assertSupportedAlgorithm()` checks a hash algorithm.
+- `EmptyStream` (internal) is the body of a 304 response, so no PSR-17 stream factory is needed.
+
+### Changed
+- **BREAKING:** `CacheControlDirective` is immutable: every method returns a new instance. Code that called a method without using the return value (`$directive->maxAge(60);`) must assign it. `maxAge()`, `sMaxAge()`, `staleWhileRevalidate()` and `staleIfError()` throw an `InvalidArgumentException` for negative values.
+- An unknown `etagAlgorithm` now throws an `InvalidArgumentException` when the middleware (or the Mezzio factory) is constructed instead of failing on every request.
+- With `useWeakEtag`, the configured `etagAlgorithm` is used (it was always MD5 before); the default is unchanged.
+- `cacheableMethods` match case-insensitively (`['get']` previously disabled caching without notice).
+- `psr/container` moved from `require-dev` to `require` (`^1.1 || ^2.0`), because the Mezzio factory uses it; `psr/http-factory` removed, it was never used.
+- PHPStan: the baseline is gone; the checked-exception rule is ignored for `tests/` only (with justification in `phpstan.neon`), and the copy-pasted Symfony Validator setting is removed. CI runs the tests against lowest and highest dependencies and keys the Composer cache on `composer.json`. PHPUnit fails on deprecations, notices, warnings and risky tests.
+
+### Fixed
+- A `304 Not Modified` response now has an empty body and no `Content-Type` and `Content-Length` (RFC 9110 §15.4.5); `ETag`, `Cache-Control` and `Vary` are kept. Previously only `Content-Length` was removed.
+- A `HEAD` response with an empty body no longer gets the constant MD5-of-nothing `ETag`, which never matched the `ETag` of the same resource for `GET`.
+- A response body that is not seekable no longer makes the middleware throw; it gets no generated `ETag`.
+- `If-None-Match` is parsed as an entity-tag list: a comma inside a quoted tag no longer splits it, and `W/` prefixes and surrounding whitespace are handled.
+
 ## [1.2.0] - 2026-12-14
 
 ### Security
@@ -48,6 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Comprehensive test suite (37 tests)
 - Complete documentation with examples
 
+[2.0.0]: https://github.com/methorz/http-cache-middleware/releases/tag/v2.0.0
 [1.2.0]: https://github.com/methorz/http-cache-middleware/releases/tag/v1.2.0
 [1.1.0]: https://github.com/methorz/http-cache-middleware/releases/tag/v1.1.0
 [1.0.0]: https://github.com/methorz/http-cache-middleware/releases/tag/v1.0.0

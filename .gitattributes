@@ -3,6 +3,7 @@
 
 # Exclude files from package archives
 /.github export-ignore
+/.phpcs-cache export-ignore
 /.phpunit.cache export-ignore
 /tests export-ignore
 .editorconfig export-ignore
@@ -12,7 +13,3 @@ phpcs.xml.dist export-ignore
 phpstan.neon export-ignore
 phpunit.xml.dist export-ignore
 CONTRIBUTING.md export-ignore
-ENHANCEMENT_PLAN.md export-ignore
-
-
-

@@ -402,10 +402,208 @@ final class CacheMiddlewareTest extends TestCase
         $this->assertSame('"custom-etag"', $result->getHeaderLine('ETag'));
     }
 
+    public function testNotModifiedResponseHasEmptyBodyAndNoRepresentationHeaders(): void
+    {
+        $middleware = new CacheMiddleware(
+            cacheControl: CacheControlDirective::create()->public()->maxAge(60),
+            varyHeaders: ['Accept'],
+        );
+        $response = $this->createResponse('{"a":1}')
+            ->withHeader('Content-Type', 'application/json')
+            ->withHeader('Content-Length', '7')
+            ->withHeader('ETag', '"v1"');
+        $request = (new ServerRequest('GET', '/test'))->withHeader('If-None-Match', '"v1"');
+
+        $result = $middleware->process($request, $this->createHandler($response));
+
+        $this->assertSame(304, $result->getStatusCode());
+        $this->assertSame('', (string) $result->getBody());
+        $this->assertSame(0, $result->getBody()->getSize());
+        $this->assertFalse($result->hasHeader('Content-Type'));
+        $this->assertFalse($result->hasHeader('Content-Length'));
+        $this->assertSame('"v1"', $result->getHeaderLine('ETag'));
+        $this->assertSame('public, max-age=60', $result->getHeaderLine('Cache-Control'));
+        $this->assertSame('Accept', $result->getHeaderLine('Vary'));
+    }
+
+    public function testSetsConfiguredVaryHeaders(): void
+    {
+        $middleware = new CacheMiddleware(varyHeaders: ['Accept', 'Accept-Language']);
+
+        $result = $middleware->process(
+            new ServerRequest('GET', '/test'),
+            $this->createHandler($this->createResponse('test')),
+        );
+
+        $this->assertSame('Accept, Accept-Language', $result->getHeaderLine('Vary'));
+    }
+
+    public function testMergesConfiguredVaryHeadersWithExistingVary(): void
+    {
+        $middleware = new CacheMiddleware(varyHeaders: ['Accept', 'accept-encoding', 'Accept-Language']);
+        $response = $this->createResponse('test')->withHeader('Vary', 'Accept-Encoding, Origin');
+
+        $result = $middleware->process(new ServerRequest('GET', '/test'), $this->createHandler($response));
+
+        $this->assertSame('Accept-Encoding, Origin, Accept, Accept-Language', $result->getHeaderLine('Vary'));
+    }
+
+    public function testLeavesVaryWildcardUntouched(): void
+    {
+        $middleware = new CacheMiddleware(varyHeaders: ['Accept']);
+        $response = $this->createResponse('test')->withHeader('Vary', '*');
+
+        $result = $middleware->process(new ServerRequest('GET', '/test'), $this->createHandler($response));
+
+        $this->assertSame('*', $result->getHeaderLine('Vary'));
+    }
+
+    public function testAddsNoVaryHeaderByDefault(): void
+    {
+        $result = (new CacheMiddleware())->process(
+            new ServerRequest('GET', '/test'),
+            $this->createHandler($this->createResponse('test')),
+        );
+
+        $this->assertFalse($result->hasHeader('Vary'));
+    }
+
+    public function testRejectsInvalidVaryHeaderName(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+
+        new CacheMiddleware(varyHeaders: ['Accept', 'Bad Header']);
+    }
+
+    public function testHeadResponseWithEmptyBodyGetsNoEtag(): void
+    {
+        $result = (new CacheMiddleware())->process(
+            new ServerRequest('HEAD', '/test'),
+            $this->createHandler($this->createResponse('')),
+        );
+
+        $this->assertFalse($result->hasHeader('ETag'));
+    }
+
+    public function testHeadResponseWithBodyGetsSameEtagAsGet(): void
+    {
+        $middleware = new CacheMiddleware();
+
+        $get = $middleware->process(
+            new ServerRequest('GET', '/test'),
+            $this->createHandler($this->createResponse('content')),
+        );
+        $head = $middleware->process(
+            new ServerRequest('HEAD', '/test'),
+            $this->createHandler($this->createResponse('content')),
+        );
+
+        $this->assertSame($get->getHeaderLine('ETag'), $head->getHeaderLine('ETag'));
+    }
+
+    public function testGetResponseWithEmptyBodyStillGetsEtag(): void
+    {
+        $result = (new CacheMiddleware())->process(
+            new ServerRequest('GET', '/test'),
+            $this->createHandler($this->createResponse('')->withStatus(204)),
+        );
+
+        $this->assertTrue($result->hasHeader('ETag'));
+    }
+
+    public function testNonSeekableBodyGetsNoEtagAndDoesNotThrow(): void
+    {
+        $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        $this->assertIsArray($pair);
+        fwrite($pair[1], 'streamed');
+        $response = (new Response())->withBody(new Stream($pair[0]));
+
+        $result = (new CacheMiddleware())->process(
+            new ServerRequest('GET', '/test'),
+            $this->createHandler($response),
+        );
+
+        $this->assertSame(200, $result->getStatusCode());
+        $this->assertFalse($result->hasHeader('ETag'));
+        $this->assertTrue($result->hasHeader('Cache-Control'));
+    }
+
+    public function testRejectsUnknownEtagAlgorithmOnConstruction(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+
+        new CacheMiddleware(etagAlgorithm: 'not-an-algorithm');
+    }
+
+    public function testWeakEtagUsesConfiguredAlgorithm(): void
+    {
+        $middleware = new CacheMiddleware(useWeakEtag: true, etagAlgorithm: 'sha256');
+
+        $result = $middleware->process(
+            new ServerRequest('GET', '/test'),
+            $this->createHandler($this->createResponse('test')),
+        );
+
+        $this->assertSame('W/"' . hash('sha256', 'test') . '"', $result->getHeaderLine('ETag'));
+    }
+
+    public function testCacheableMethodsAreMatchedCaseInsensitively(): void
+    {
+        $middleware = new CacheMiddleware(cacheableMethods: ['get', 'Head']);
+
+        $result = $middleware->process(
+            new ServerRequest('GET', '/test'),
+            $this->createHandler($this->createResponse('test')),
+        );
+
+        $this->assertTrue($result->hasHeader('ETag'));
+        $this->assertTrue($result->hasHeader('Cache-Control'));
+    }
+
+    public function testMatchesEtagContainingComma(): void
+    {
+        $response = $this->createResponse('test')->withHeader('ETag', '"a,b"');
+        $request = (new ServerRequest('GET', '/test'))->withHeader('If-None-Match', '"x", "a,b"');
+
+        $result = (new CacheMiddleware())->process($request, $this->createHandler($response));
+
+        $this->assertSame(304, $result->getStatusCode());
+    }
+
+    public function testDoesNotMatchPartOfEtagContainingComma(): void
+    {
+        $response = $this->createResponse('test')->withHeader('ETag', '"a,b"');
+        $request = (new ServerRequest('GET', '/test'))->withHeader('If-None-Match', '"a", "b"');
+
+        $result = (new CacheMiddleware())->process($request, $this->createHandler($response));
+
+        $this->assertSame(200, $result->getStatusCode());
+    }
+
+    public function testMatchesWeakEtagInList(): void
+    {
+        $response = $this->createResponse('test')->withHeader('ETag', '"v1"');
+        $request = (new ServerRequest('GET', '/test'))->withHeader('If-None-Match', '"v0",W/"v1" , "v2"');
+
+        $result = (new CacheMiddleware())->process($request, $this->createHandler($response));
+
+        $this->assertSame(304, $result->getStatusCode());
+    }
+
+    public function testIgnoresWildcardInsideEtagList(): void
+    {
+        $response = $this->createResponse('test')->withHeader('ETag', '"v1"');
+        $request = (new ServerRequest('GET', '/test'))->withHeader('If-None-Match', '"v0", *');
+
+        $result = (new CacheMiddleware())->process($request, $this->createHandler($response));
+
+        $this->assertSame(200, $result->getStatusCode());
+    }
+
     private function createResponse(string $content): ResponseInterface
     {
         $response = new Response();
-        $body = new Stream(fopen('php://temp', 'r+'));
+        $body = Stream::create('');
         $body->write($content);
         $body->rewind();
 

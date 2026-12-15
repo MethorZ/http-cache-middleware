@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace MethorZ\HttpCache\Tests\Unit\Directive;
 
 use MethorZ\HttpCache\Directive\CacheControlDirective;
+use InvalidArgumentException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class CacheControlDirectiveTest extends TestCase
@@ -132,5 +134,39 @@ final class CacheControlDirectiveTest extends TestCase
             ->immutable();
 
         $this->assertSame('public, max-age=31536000, immutable', $directive->toString());
+    }
+
+    public function testDirectiveIsImmutable(): void
+    {
+        $base = CacheControlDirective::create()->public();
+        $derived = $base->maxAge(60);
+
+        $this->assertNotSame($base, $derived);
+        $this->assertSame('public', $base->toString());
+        $this->assertSame('public, max-age=60', $derived->toString());
+    }
+
+    /**
+     * @return iterable<string, array{string, int}>
+     */
+    public static function negativeValueProvider(): iterable
+    {
+        yield 'max-age' => ['maxAge', -1];
+        yield 's-maxage' => ['sMaxAge', -1];
+        yield 'stale-while-revalidate' => ['staleWhileRevalidate', -5];
+        yield 'stale-if-error' => ['staleIfError', -5];
+    }
+
+    #[DataProvider('negativeValueProvider')]
+    public function testRejectsNegativeValues(string $method, int $value): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+
+        CacheControlDirective::create()->{$method}($value);
+    }
+
+    public function testAcceptsZero(): void
+    {
+        $this->assertSame('max-age=0', CacheControlDirective::create()->maxAge(0)->toString());
     }
 }

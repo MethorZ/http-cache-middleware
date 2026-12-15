@@ -6,14 +6,25 @@ namespace MethorZ\HttpCache\Middleware;
 
 use MethorZ\HttpCache\Directive\CacheControlDirective;
 use MethorZ\HttpCache\Generator\ETagGenerator;
+use MethorZ\HttpCache\Http\EmptyStream;
+use InvalidArgumentException;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\ServerRequestInterface;
 use Psr\Http\Server\MiddlewareInterface;
 use Psr\Http\Server\RequestHandlerInterface;
 
+use function array_filter;
+use function array_map;
+use function array_values;
+use function explode;
+use function implode;
 use function in_array;
-use function str_contains;
+use function preg_match;
+use function preg_match_all;
+use function sprintf;
+use function strtolower;
 use function strtoupper;
+use function trim;
 
 /**
  * PSR-15 middleware for HTTP caching with ETag support
@@ -22,6 +33,7 @@ use function strtoupper;
  * - Automatic ETag generation
  * - 304 Not Modified responses
  * - Cache-Control header management
+ * - Optional Vary header for headers the representation depends on
  * - Conditional request handling (If-None-Match)
  * - RFC 7234 & RFC 7232 compliance
  *
@@ -51,27 +63,61 @@ final readonly class CacheMiddleware implements MiddlewareInterface
     ];
 
     /**
+     * Header field name (RFC 9110 token) without the wildcard
+     */
+    private const string HEADER_NAME_PATTERN = "/^[A-Za-z0-9!#$%&'+.^_`|~-]+$/";
+
+    /**
      * @var list<string>
      */
     private array $credentialHeaders;
 
     /**
-     * @param array<string> $cacheableMethods HTTP methods eligible for caching
+     * @var list<string>
+     */
+    private array $cacheableMethods;
+
+    /**
+     * @var list<string>
+     */
+    private array $varyHeaders;
+
+    /**
+     * @param string $etagAlgorithm Hash algorithm for strong and weak ETags, one of hash_algos()
+     * @param array<string> $cacheableMethods HTTP methods eligible for caching (case-insensitive)
      * @param array<int> $cacheableStatuses Status codes eligible for caching; the default is the
      *                                      heuristically cacheable set of RFC 9110 §15.1
      * @param array<string> $additionalCredentialHeaders Further request headers that carry credentials;
      *                                                   added to CREDENTIAL_HEADERS, never replacing them
+     * @param array<string> $varyHeaders Request headers the response depends on (for example Accept);
+     *                                   merged into the Vary header of cacheable responses
+     *
+     * @throws InvalidArgumentException When the ETag algorithm is unknown or a Vary header name is invalid
      */
     public function __construct(
         private bool $enabled = true,
         private ?CacheControlDirective $cacheControl = null,
         private bool $useWeakEtag = false,
         private string $etagAlgorithm = 'md5',
-        private array $cacheableMethods = ['GET', 'HEAD'],
+        array $cacheableMethods = ['GET', 'HEAD'],
         private array $cacheableStatuses = [200, 203, 204, 206, 300, 301, 308, 404, 405, 410, 414, 501],
         array $additionalCredentialHeaders = [],
+        array $varyHeaders = [],
     ) {
+        ETagGenerator::assertSupportedAlgorithm($etagAlgorithm);
+
+        foreach ($varyHeaders as $header) {
+            if (preg_match(self::HEADER_NAME_PATTERN, $header) !== 1) {
+                throw new InvalidArgumentException(sprintf('"%s" is not a valid Vary header name', $header));
+            }
+        }
+
         $this->credentialHeaders = array_values([...self::CREDENTIAL_HEADERS, ...$additionalCredentialHeaders]);
+        $this->cacheableMethods = array_values(array_map(
+            static fn (string $method): string => strtoupper(trim($method)),
+            $cacheableMethods,
+        ));
+        $this->varyHeaders = array_values($varyHeaders);
     }
 
     /**
@@ -100,16 +146,16 @@ final readonly class CacheMiddleware implements MiddlewareInterface
             return $response;
         }
 
+        $response = $this->withVary($response);
+
         // A Cache-Control set by the handler is respected as-is
         if (!$response->hasHeader('Cache-Control')) {
             $response = $response->withHeader('Cache-Control', $this->resolveCacheControl($request, $response));
         }
 
         // Generate ETag if not present
-        if (!$response->hasHeader('ETag')) {
-            $etag = $this->useWeakEtag
-                ? ETagGenerator::generateWeak($response)
-                : ETagGenerator::generateWithAlgorithm($response, $this->etagAlgorithm);
+        if (!$response->hasHeader('ETag') && $this->canGenerateEtag($request, $response)) {
+            $etag = ETagGenerator::generateWithAlgorithm($response, $this->etagAlgorithm, $this->useWeakEtag);
 
             $response = $response->withHeader('ETag', $etag);
         }
@@ -144,10 +190,12 @@ final readonly class CacheMiddleware implements MiddlewareInterface
         $ifNoneMatch = $request->getHeaderLine('If-None-Match');
 
         if ($ifNoneMatch !== '' && $this->etagMatches($responseEtag, $ifNoneMatch)) {
-            // Return 304 Not Modified (RFC 7232 §4.1)
-            // Remove Content-Length to indicate no body content
+            // Return 304 Not Modified (RFC 9110 §15.4.5): no content, so no
+            // representation metadata; validators, Cache-Control and Vary stay
             return $response
                 ->withStatus(304, 'Not Modified')
+                ->withBody(new EmptyStream())
+                ->withoutHeader('Content-Type')
                 ->withoutHeader('Content-Length');
         }
 
@@ -191,26 +239,75 @@ final readonly class CacheMiddleware implements MiddlewareInterface
     /**
      * Check if ETag matches conditional header
      *
-     * The wildcard "*" is not honoured: for GET and HEAD it would turn every
-     * existing resource into a 304, whatever its content.
+     * The header is parsed as a list of entity-tags (RFC 9110 §8.8.3), so a
+     * comma inside a quoted tag does not split it, and weak comparison applies
+     * (RFC 9110 §13.1.2). The wildcard "*" is not honoured: for GET and HEAD it
+     * would turn every existing resource into a 304, whatever its content.
      */
     private function etagMatches(string $etag, string $ifNoneMatch): bool
     {
-        // Handle multiple ETags (comma-separated)
-        if (str_contains($ifNoneMatch, ',')) {
-            $etags = array_map('trim', explode(',', $ifNoneMatch));
-
-            foreach ($etags as $conditionalEtag) {
-                if (ETagGenerator::matches($etag, $conditionalEtag)) {
-                    return true;
-                }
-            }
-
+        if (preg_match_all('/(?:W\/)?"[^"]*"/', $ifNoneMatch, $matches) === 0) {
             return false;
         }
 
-        // Single ETag comparison
-        return ETagGenerator::matches($etag, $ifNoneMatch);
+        foreach ($matches[0] as $conditionalEtag) {
+            if (ETagGenerator::matches($etag, $conditionalEtag)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether an ETag should be computed for the response
+     *
+     * A HEAD response is usually sent without a body, and the ETag of an empty
+     * body would never match the one the same resource has for GET. A body that
+     * cannot be rewound (streamed) cannot be hashed without consuming it.
+     */
+    private function canGenerateEtag(ServerRequestInterface $request, ResponseInterface $response): bool
+    {
+        if (strtoupper($request->getMethod()) === 'HEAD' && $response->getBody()->getSize() === 0) {
+            return false;
+        }
+
+        return ETagGenerator::canGenerate($response);
+    }
+
+    /**
+     * Merge the configured Vary headers into the response
+     *
+     * Existing Vary entries are kept (names compare case-insensitively), and
+     * "Vary: *" is never extended.
+     *
+     * @throws InvalidArgumentException
+     */
+    private function withVary(ResponseInterface $response): ResponseInterface
+    {
+        if ($this->varyHeaders === []) {
+            return $response;
+        }
+
+        $existing = array_values(array_filter(
+            array_map('trim', explode(',', $response->getHeaderLine('Vary'))),
+            static fn (string $name): bool => $name !== '',
+        ));
+
+        if (in_array('*', $existing, true)) {
+            return $response;
+        }
+
+        $known = array_map('strtolower', $existing);
+
+        foreach ($this->varyHeaders as $header) {
+            if (!in_array(strtolower($header), $known, true)) {
+                $existing[] = $header;
+                $known[] = strtolower($header);
+            }
+        }
+
+        return $response->withHeader('Vary', implode(', ', $existing));
     }
 
     /**

@@ -7,6 +7,7 @@ namespace MethorZ\HttpCache\Integration\Mezzio;
 use MethorZ\HttpCache\Directive\CacheControlDirective;
 use MethorZ\HttpCache\Middleware\CacheMiddleware;
 use InvalidArgumentException;
+use Psr\Container\ContainerExceptionInterface;
 use Psr\Container\ContainerInterface;
 
 use function is_array;
@@ -32,6 +33,7 @@ use function trim;
  *         'use_weak_etag' => false,
  *         'etag_algorithm' => 'md5',
  *         'additional_credential_headers' => ['X-Tenant-Session'],
+ *         'vary_headers' => ['Accept'],
  *     ],
  * ];
  * ```
@@ -45,15 +47,17 @@ use function trim;
 final class CacheMiddlewareFactory
 {
     /**
-     * @throws InvalidArgumentException When additional_credential_headers is not a list of header names
+     * @throws ContainerExceptionInterface
+     * @throws InvalidArgumentException When etag_algorithm is unknown, or additional_credential_headers or
+     *                                  vary_headers is not a list of header names
      */
     public function __invoke(ContainerInterface $container): CacheMiddleware
     {
         // Read configuration from container (if available)
         $config = $container->has('config') ? $container->get('config') : [];
 
-        /** @var array{enabled?: bool, public?: mixed, max_age?: int, use_weak_etag?: bool, etag_algorithm?: string, additional_credential_headers?: mixed} $cacheConfig */
-        $cacheConfig = $config['http_cache'] ?? [];
+        /** @var array{enabled?: bool, public?: mixed, max_age?: int, use_weak_etag?: bool, etag_algorithm?: string, additional_credential_headers?: mixed, vary_headers?: mixed} $cacheConfig */
+        $cacheConfig = is_array($config) && is_array($config['http_cache'] ?? null) ? $config['http_cache'] : [];
 
         // Extract configuration with sensible defaults
         $enabled = $cacheConfig['enabled'] ?? true;
@@ -73,7 +77,11 @@ final class CacheMiddlewareFactory
             cacheControl: $cacheControl,
             useWeakEtag: $useWeakEtag,
             etagAlgorithm: $etagAlgorithm,
-            additionalCredentialHeaders: $this->credentialHeaders($cacheConfig['additional_credential_headers'] ?? []),
+            additionalCredentialHeaders: $this->headerNames(
+                $cacheConfig['additional_credential_headers'] ?? [],
+                'http_cache.additional_credential_headers',
+            ),
+            varyHeaders: $this->headerNames($cacheConfig['vary_headers'] ?? [], 'http_cache.vary_headers'),
         );
     }
 
@@ -82,21 +90,17 @@ final class CacheMiddlewareFactory
      *
      * @throws InvalidArgumentException
      */
-    private function credentialHeaders(mixed $headers): array
+    private function headerNames(mixed $headers, string $option): array
     {
         if (!is_array($headers)) {
-            throw new InvalidArgumentException(
-                'http_cache.additional_credential_headers must be a list of header names',
-            );
+            throw new InvalidArgumentException($option . ' must be a list of header names');
         }
 
         $names = [];
 
         foreach ($headers as $header) {
             if (!is_string($header) || trim($header) === '') {
-                throw new InvalidArgumentException(
-                    'http_cache.additional_credential_headers must contain only non-empty header names',
-                );
+                throw new InvalidArgumentException($option . ' must contain only non-empty header names');
             }
 
             $names[] = trim($header);
